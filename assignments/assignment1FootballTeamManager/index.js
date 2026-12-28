@@ -1,10 +1,46 @@
+import Joi from "joi";
 import express from "express";
 import compression from "compression";
 import dotenv from "dotenv";
 import env from "env-var";
+import { MongoClient } from "mongodb";
 
+const MONGO_DB_URL = "mongodb://localhost:27017/";
+const DB_NAME = "football_teams";
+const MIN_NAME_LEN = 2;
+const MAX_NAME_LEN = 30;
+const MIN_TEAM_BUDGET = 1000000;
+const MIN_NATIONALITY_LEN = 3;
+const MAX_NATIONALITY_LEN = 30;
+const LOWEST_PLAYER_NUMBER = 1;
+const GREATEST_PLAYER_NUMBER = 99;
+const MIN_PLAYER_BUDGET = 100000;
+const MAX_PLAYERS_PER_TEAM = 5;
+const DbCollections = Object.freeze({
+    Teams: "teams",
+    Players: "players",
+});
 const EnvironmentVariableNames = Object.freeze({
     PORT: "PORT",
+});
+const ValidUrlAddresses = Object.freeze({
+    CreateTeam: "/create/team", // POST
+    CreatePlayer: "/create/player", // POST
+    AddPlayer: "/add/player", // PUT
+    GetTeamPlayers: "/get/players", // GET
+    GetPlayers: "/get/player", // GET
+    GetTopBrazilPlayers: "/get/teams/top/brazli", // GET
+    UpdatePlayerTeam: "/update/player/team", // PUT
+    DeletePlayer: "/delete/player", // DELETE
+    DeleteTeam: "/delete/team", // DELETE
+    General: "/{*splat}", // GET
+});
+const HttpResCodes = Object.freeze({
+    Accepted: 202,
+    BadRequest: 400,
+    NotFound: 404,
+    Conflict: 409,
+    InternalServerError: 500,
 });
 
 const getConfig = () => {
@@ -13,15 +49,116 @@ const getConfig = () => {
     return environmentVariables.parsed;
 };
 
-const handleApp = async (app) => {
+const connectToDb = async (client) => {
+    try {
+        const con = await client.connect();
+
+        return con.db(DB_NAME);
+    } catch (err) {
+        throw new Error(`Error whlie connecting to MongoDB: ${err}`);
+    }
+};
+
+const validateTeamData = async (req, res, schema) => {
+    const team = req.body;
+
+    if (team === undefined) return res.status(HttpResCodes.BadRequest).send("New team wasn't given. Try a team.");
+
+    try {
+        await schema.validateAsync(team);
+    } catch (err) {
+        return res.status(HttpResCodes.BadRequest).send(`
+            400! Some details on team are missing or invalid.
+            All errors: ${err.details.map((detail) => detail.message)}
+        `);
+    }
+
+    return true;
+};
+
+const addTeam = async (team, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const teamsColl = db.collection(DbCollections.Teams);
+
+        await teamsColl.insertOne(team);
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("Couldn't add team to database");
+    }
+
+    return true;
+};
+
+const handleApp = async (app, client) => {
     app.use(compression());
     app.use(express.json());
+
+    const nameSubschema = Joi.string().min(MIN_NAME_LEN);
+
+    const budgetSubschema = Joi.number().integer().min(MIN_TEAM_BUDGET).required();
+
+    const teamSchema = Joi.object({
+        name: nameSubschema.required(),
+        budget: budgetSubschema,
+    });
+
+    const nationalitySubschema = Joi.string().min(MIN_NATIONALITY_LEN).max(MAX_NATIONALITY_LEN).required();
+
+    const playerNumberSubschema = Joi.number()
+        .integer()
+        .min(LOWEST_PLAYER_NUMBER)
+        .max(GREATEST_PLAYER_NUMBER)
+        .required();
+
+    const playerCostSubschema = Joi.number().integer().min(MIN_PLAYER_BUDGET).required();
+
+    const playerSchema = Joi.object({
+        firstName: nameSubschema.required(),
+        lastName: nameSubschema.required(),
+        nationality: nationalitySubschema,
+        number: playerNumberSubschema,
+        cost: playerCostSubschema,
+        team: nameSubschema,
+    });
+
+    app.use(ValidUrlAddresses.CreateTeam, async (req, res, next) => {
+        const validatedTeam = await validateTeamData(req, res, teamSchema);
+
+        if (validatedTeam) next();
+    });
+
+    app.post(ValidUrlAddresses.CreateTeam, async (req, res) => {
+        const team = req.body;
+
+        const addedTeam = await addTeam(team, client);
+
+        if (addedTeam === true) return res.status(HttpResCodes.Accepted).send("Added team to database successfully!");
+    });
+
+    app.get("/", async (req, res) => {
+        res.send("Hi");
+    });
+
+    app.all(ValidUrlAddresses.General, (req, res) => {
+        return res.status(HttpResCodes.NotFound).send("404! Page not found");
+    });
+
+    app.use(async (err, req, res, next) => {
+        console.error(err.stack);
+
+        return res
+            .status(HttpResCodes.InternalServerError)
+            .send("Internal server error, couldn't continue processing information");
+    });
 };
 
 export const main = async () => {
     const app = express();
 
-    await handleApp(app);
+    const client = new MongoClient(MONGO_DB_URL);
+
+    await handleApp(app, client);
 
     getConfig();
 
@@ -33,3 +170,5 @@ export const main = async () => {
 };
 
 main();
+
+export { getConfig, connectToDb, handleApp };
