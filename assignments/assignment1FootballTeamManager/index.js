@@ -62,7 +62,7 @@ const connectToDb = async (client) => {
 const validateTeamData = async (req, res, schema) => {
     const team = req.body;
 
-    if (team === undefined) return res.status(HttpResCodes.BadRequest).send("New team wasn't given. Try a team.");
+    if (team === undefined) return res.status(HttpResCodes.BadRequest).send("New team wasn't given. Try a real team");
 
     try {
         await schema.validateAsync(team);
@@ -76,6 +76,7 @@ const validateTeamData = async (req, res, schema) => {
     return true;
 };
 
+
 const addTeam = async (team, client) => {
     try {
         const db = await connectToDb(client);
@@ -85,6 +86,37 @@ const addTeam = async (team, client) => {
         await teamsColl.insertOne(team);
     } catch (err) {
         return res.status(HttpResCodes.InternalServerError).send("Couldn't add team to database");
+    }
+
+    return true;
+};
+
+const validatePlayerData = async (req, res, schema) => {
+    const player = req.body;
+
+    if (player === undefined) return res.status(HttpResCodes.BadRequest).send("Player wasn't given. Try a real player");
+
+    try {
+        await schema.validateAsync(player);
+    } catch (err) {
+        return res.status(HttpResCodes.BadRequest).send(`
+            400! Some details on team are missing or invalid.
+            All errors: ${err.details.map((detail) => detail.message)}
+        `);
+    }
+
+    return true;
+};
+
+const addPlayer = async (player, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const playersColl = db.collection(DbCollections.Players);
+
+        await playersColl.insertOne(player);
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("Couldn't add player to database");
     }
 
     return true;
@@ -136,8 +168,18 @@ const handleApp = async (app, client) => {
         if (addedTeam === true) return res.status(HttpResCodes.Accepted).send("Added team to database successfully!");
     });
 
-    app.get("/", async (req, res) => {
-        res.send("Hi");
+    app.use(ValidUrlAddresses.CreatePlayer, async (req, res, next) => {
+        const validatedPlayer = await validatePlayerData(req, res, playerSchema);
+
+        if (validatedPlayer === true) next();
+    });
+
+    app.post(ValidUrlAddresses.CreatePlayer, async (req, res) => {
+        const player = req.body;
+
+        const addedPlayer = await addPlayer(player, client);
+
+        if (addedPlayer === true) return res.status(HttpResCodes.Accepted).send("Added player to database successfully!");
     });
 
     app.all(ValidUrlAddresses.General, (req, res) => {
