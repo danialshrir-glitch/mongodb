@@ -24,9 +24,9 @@ const EnvironmentVariableNames = Object.freeze({
     PORT: "PORT",
 });
 const ValidUrlAddresses = Object.freeze({
-    CreateTeam: "/create/team", // POST
-    CreatePlayer: "/create/player", // POST
-    AddPlayer: "/add/player", // PUT
+    CreateTeam: "/create/team",
+    CreatePlayer: "/create/player",
+    AddPlayer: "/add", // PUT
     GetTeamPlayers: "/get/players", // GET
     GetPlayers: "/get/player", // GET
     GetTopBrazilPlayers: "/get/teams/top/brazli", // GET
@@ -76,8 +76,21 @@ const validateTeamData = async (req, res, schema) => {
     return true;
 };
 
+const findTeamWithSameName = async (res, teamName, client) => {
+    try {
+        const db = await connectToDb(client);
 
-const addTeam = async (team, client) => {
+        const teamsColl = db.collection(DbCollections.Teams);
+
+        const foundUser = await teamsColl.findOne({ name: teamName });
+
+        return foundUser !== null;
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("500! Coildnb't search for team in database");
+    }
+};
+
+const addTeam = async (res, team, client) => {
     try {
         const db = await connectToDb(client);
 
@@ -85,7 +98,7 @@ const addTeam = async (team, client) => {
 
         await teamsColl.insertOne(team);
     } catch (err) {
-        return res.status(HttpResCodes.InternalServerError).send("Couldn't add team to database");
+        return res.status(HttpResCodes.InternalServerError).send("500! Couldn't add team to database");
     }
 
     return true;
@@ -117,6 +130,33 @@ const addPlayer = async (player, client) => {
         await playersColl.insertOne(player);
     } catch (err) {
         return res.status(HttpResCodes.InternalServerError).send("Couldn't add player to database");
+    }
+
+    return true;
+};
+
+const validateTeamAndPlayerNames = async (req, res, schema) => {
+    const teamPlayerNames = req.body;
+
+    if (teamPlayerNames === undefined)
+        return res.status(HttpResCodes.BadRequest).send("Player and team names weren't given. Try again");
+
+    const { playerName, teamName } = teamPlayerNames;
+
+    if (playerName === undefined || teamName === undefined)
+        return res
+            .status(HttpResCodes.BadRequest)
+            .send("No player or team name was givenb. Please enter names for both");
+
+    try {
+        await schema.validateAsync(playerName);
+
+        await schema.validateAsync(teamName);
+    } catch (err) {
+        return res.status(HttpResCodes.Accepted).send(`
+            400! Validation problems with team or player names.
+            All errors: ${err.details.map((detail) => detail.message)}
+        `);
     }
 
     return true;
@@ -163,9 +203,19 @@ const handleApp = async (app, client) => {
     app.post(ValidUrlAddresses.CreateTeam, async (req, res) => {
         const team = req.body;
 
-        const addedTeam = await addTeam(team, client);
+        const teamAlreadyFound = await findTeamWithSameName(res, team.name, client);
 
-        if (addedTeam === true) return res.status(HttpResCodes.Accepted).send("Added team to database successfully!");
+        if (teamAlreadyFound === true) {
+            return res.status(HttpResCodes.Conflict).send(`
+                409! Team with same name already exists in database.
+                Create a team with a name that isn't on database currently.
+            `);
+        } else if (teamAlreadyFound === false) {
+            const addedTeam = await addTeam(res, team, client);
+
+            if (addedTeam === true)
+                return res.status(HttpResCodes.Accepted).send("Added team to database successfully!");
+        } else return;
     });
 
     app.use(ValidUrlAddresses.CreatePlayer, async (req, res, next) => {
@@ -179,7 +229,20 @@ const handleApp = async (app, client) => {
 
         const addedPlayer = await addPlayer(player, client);
 
-        if (addedPlayer === true) return res.status(HttpResCodes.Accepted).send("Added player to database successfully!");
+        if (addedPlayer === true)
+            return res.status(HttpResCodes.Accepted).send("Added player to database successfully!");
+    });
+
+    app.use(ValidUrlAddresses.AddPlayer, async (req, res, next) => {
+        const validatedNames = await validateTeamAndPlayerNames(req, res, nameSubschema);
+
+        if (validatedNames === true) next();
+    });
+
+    app.put(ValidUrlAddresses.AddPlayer, async (req, res) => {
+        const teamPlayerNames = req.body;
+
+        const { playerName, teamName } = teamPlayerNames;
     });
 
     app.all(ValidUrlAddresses.General, (req, res) => {
@@ -213,4 +276,14 @@ export const main = async () => {
 
 main();
 
-export { getConfig, connectToDb, handleApp };
+export {
+    getConfig,
+    connectToDb,
+    validateTeamData,
+    findTeamWithSameName,
+    addTeam,
+    validatePlayerData,
+    addPlayer,
+    validateTeamAndPlayerNames,
+    handleApp,
+};
