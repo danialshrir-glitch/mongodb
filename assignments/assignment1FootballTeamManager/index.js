@@ -76,7 +76,7 @@ const validateTeamData = async (req, res, schema) => {
     return true;
 };
 
-const findTeamWithSameName = async (res, teamName, client) => {
+const teamExists = async (res, teamName, client) => {
     try {
         const db = await connectToDb(client);
 
@@ -104,7 +104,24 @@ const addTeam = async (res, team, client) => {
     return true;
 };
 
-const findPlayerWithSameName = async (res, player, client) => {
+const validatePlayerData = async (req, res, schema) => {
+    const player = req.body;
+
+    if (player === undefined) return res.status(HttpResCodes.BadRequest).send("Player wasn't given. Try a real player");
+
+    try {
+        await schema.validateAsync(player);
+    } catch (err) {
+        return res.status(HttpResCodes.BadRequest).send(`
+            400! Some details on team are missing or invalid.
+            All errors: ${err.details.map((detail) => detail.message)}
+        `);
+    }
+
+    return true;
+};
+
+const playerExists = async (res, player, client) => {
     try {
         const db = await connectToDb(client);
 
@@ -123,23 +140,6 @@ const findPlayerWithSameName = async (res, player, client) => {
     } catch (err) {
         return res.status(HttpResCodes.InternalServerError).send("500! Couldn't search for player in database.");
     }
-};
-
-const validatePlayerData = async (req, res, schema) => {
-    const player = req.body;
-
-    if (player === undefined) return res.status(HttpResCodes.BadRequest).send("Player wasn't given. Try a real player");
-
-    try {
-        await schema.validateAsync(player);
-    } catch (err) {
-        return res.status(HttpResCodes.BadRequest).send(`
-            400! Some details on team are missing or invalid.
-            All errors: ${err.details.map((detail) => detail.message)}
-        `);
-    }
-
-    return true;
 };
 
 const addPlayer = async (player, client) => {
@@ -183,6 +183,61 @@ const validateTeamAndPlayerNames = async (req, res, schema) => {
     return true;
 };
 
+const findTeamWithName = async (teamsColl, teamName) => {
+    return await teamsColl.findOne({
+        name: teamName,
+    });
+};
+
+const findFirstAndLastNames = async (playersColl, playerName) => {
+    const allPlayers = await playersColl.find().toArray();
+
+    return await allPlayers.find((player) => {
+        const playerFirstName = player.firstName;
+
+        const playerLastName = player.lastName;
+
+        return `${playerFirstName} ${playerLastName}` === playerName;
+    });
+};
+
+const addPlayerToTeam = async (res, teamName, playerName, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const playersColl = db.collection(DbCollections.Players);
+
+        const teamsColl = db.collection(DbCollections.Teams);
+
+        const player = await findFirstAndLastNames(playersColl, playerName);
+
+        const playerFirstName = player.firstName;
+
+        const playerLastName = player.lastName;
+
+        const playerTeam = player.teamName;
+
+        if (playerTeam === teamName) return res.status(HttpResCodes.Conflict).send("409! Player is already on team");
+
+        const teamWithName = await findTeamWithName(teamsColl, teamName);
+
+        if (teamWithName.count === MAX_PLAYERS_PER_TEAM)
+            return res.status(HttpResCodes.Conflict).send("409! There are enough players, can't add more.");
+
+        playersColl.updateOne({ firstName: playerFirstName, lastName: playerLastName }, [
+            { $addFields: { playerTeam: teamName } },
+        ]);
+
+        teamsColl.updateOne({ name: teamName }, [{ $set: { count: teamWithName.count + 1 } }]);
+
+        return res.status(HttpResCodes.Accepted).send(`
+            Player ${playerName} is now a member of team ${teamName}!
+        `);
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("500! Couldn't add player to team");
+    }
+};
+
 const handleApp = async (app, client) => {
     app.use(compression());
     app.use(express.json());
@@ -224,7 +279,9 @@ const handleApp = async (app, client) => {
     app.post(ValidUrlAddresses.CreateTeam, async (req, res) => {
         const team = req.body;
 
-        const teamAlreadyExists = await findTeamWithSameName(res, team.name, client);
+        team.count = 0;
+
+        const teamAlreadyExists = await teamExists(res, team.name, client);
 
         if (teamAlreadyExists === true) {
             return res.status(HttpResCodes.Conflict).send(`
@@ -248,7 +305,7 @@ const handleApp = async (app, client) => {
     app.post(ValidUrlAddresses.CreatePlayer, async (req, res) => {
         const player = req.body;
 
-        const playerAlreadyExists = await findPlayerWithSameName(res, player, client);
+        const playerAlreadyExists = await playerExists(res, player, client);
 
         if (playerAlreadyExists === true) {
             return res
@@ -272,6 +329,8 @@ const handleApp = async (app, client) => {
         const teamPlayerNames = req.body;
 
         const { playerName, teamName } = teamPlayerNames;
+
+        await addPlayerToTeam(res, teamName, playerName, client);
     });
 
     app.all(ValidUrlAddresses.General, (req, res) => {
@@ -309,10 +368,13 @@ export {
     getConfig,
     connectToDb,
     validateTeamData,
-    findTeamWithSameName,
+    teamExists,
     addTeam,
     validatePlayerData,
+    playerExists,
     addPlayer,
     validateTeamAndPlayerNames,
+    findFirstAndLastNames,
+    addPlayerToTeam,
     handleApp,
 };
