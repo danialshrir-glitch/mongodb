@@ -82,11 +82,11 @@ const findTeamWithSameName = async (res, teamName, client) => {
 
         const teamsColl = db.collection(DbCollections.Teams);
 
-        const foundUser = await teamsColl.findOne({ name: teamName });
+        const foundTeam = await teamsColl.findOne({ name: teamName });
 
-        return foundUser !== null;
+        return foundTeam !== null;
     } catch (err) {
-        return res.status(HttpResCodes.InternalServerError).send("500! Coildnb't search for team in database");
+        return res.status(HttpResCodes.InternalServerError).send("500! Couldn't search for team in database");
     }
 };
 
@@ -102,6 +102,27 @@ const addTeam = async (res, team, client) => {
     }
 
     return true;
+};
+
+const findPlayerWithSameName = async (res, player, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const playersColl = db.collection(DbCollections.Players);
+
+        const playerFirstName = player.firstName;
+
+        const playerLastName = player.lastName;
+
+        const foundPlayer = await playersColl.findOne({
+            firstName: playerFirstName,
+            lastName: playerLastName,
+        });
+
+        return foundPlayer !== null;
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("500! Couldn't search for player in database.");
+    }
 };
 
 const validatePlayerData = async (req, res, schema) => {
@@ -203,14 +224,14 @@ const handleApp = async (app, client) => {
     app.post(ValidUrlAddresses.CreateTeam, async (req, res) => {
         const team = req.body;
 
-        const teamAlreadyFound = await findTeamWithSameName(res, team.name, client);
+        const teamAlreadyExists = await findTeamWithSameName(res, team.name, client);
 
-        if (teamAlreadyFound === true) {
+        if (teamAlreadyExists === true) {
             return res.status(HttpResCodes.Conflict).send(`
                 409! Team with same name already exists in database.
                 Create a team with a name that isn't on database currently.
             `);
-        } else if (teamAlreadyFound === false) {
+        } else if (teamAlreadyExists === false) {
             const addedTeam = await addTeam(res, team, client);
 
             if (addedTeam === true)
@@ -227,10 +248,18 @@ const handleApp = async (app, client) => {
     app.post(ValidUrlAddresses.CreatePlayer, async (req, res) => {
         const player = req.body;
 
-        const addedPlayer = await addPlayer(player, client);
+        const playerAlreadyExists = await findPlayerWithSameName(res, player, client);
 
-        if (addedPlayer === true)
-            return res.status(HttpResCodes.Accepted).send("Added player to database successfully!");
+        if (playerAlreadyExists === true) {
+            return res
+                .status(HttpResCodes.Conflict)
+                .send("409! Player with same name was already found. Try a different first or last name.");
+        } else if (playerAlreadyExists === false) {
+            const addedPlayer = await addPlayer(player, client);
+
+            if (addedPlayer === true)
+                return res.status(HttpResCodes.Accepted).send("Added player to database successfully!");
+        } else return;
     });
 
     app.use(ValidUrlAddresses.AddPlayer, async (req, res, next) => {
