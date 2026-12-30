@@ -184,9 +184,7 @@ const validateTeamAndPlayerNames = async (req, res, schema) => {
 };
 
 const findTeamWithName = async (teamsColl, teamName) => {
-    return await teamsColl.findOne({
-        name: teamName,
-    });
+    return await teamsColl.findOne({ name: teamName });
 };
 
 const findFirstAndLastNames = async (playersColl, playerName) => {
@@ -211,24 +209,28 @@ const addPlayerToTeam = async (res, teamName, playerName, client) => {
 
         const player = await findFirstAndLastNames(playersColl, playerName);
 
+        if (player === undefined) return res.status(HttpResCodes.NotFound).send("404! Requested player doesn't exist");
+
         const playerFirstName = player.firstName;
 
         const playerLastName = player.lastName;
 
-        const playerTeam = player.teamName;
+        const playerTeam = player.playerTeam;
 
         if (playerTeam === teamName) return res.status(HttpResCodes.Conflict).send("409! Player is already on team");
 
         const teamWithName = await findTeamWithName(teamsColl, teamName);
 
+        if (teamWithName === undefined) return res.status(HttpResCodes.NotFound).send("404! Team doesn't exist");
+
         if (teamWithName.count === MAX_PLAYERS_PER_TEAM)
             return res.status(HttpResCodes.Conflict).send("409! There are enough players, can't add more.");
 
-        playersColl.updateOne({ firstName: playerFirstName, lastName: playerLastName }, [
+        await playersColl.updateOne({ firstName: playerFirstName, lastName: playerLastName }, [
             { $addFields: { playerTeam: teamName } },
         ]);
 
-        teamsColl.updateOne({ name: teamName }, [{ $set: { count: teamWithName.count + 1 } }]);
+        await teamsColl.updateOne({ name: teamName }, [{ $set: { count: teamWithName.count + 1 } }]);
 
         return res.status(HttpResCodes.Accepted).send(`
             Player ${playerName} is now a member of team ${teamName}!
