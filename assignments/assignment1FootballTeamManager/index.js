@@ -373,8 +373,6 @@ const getPlayers = async (req, res, client) => {
 
     const allTeamsWithNumOrGreater = await getTeamsWithGreaterOrEqualNum(playersNum, client);
 
-    console.log(allTeamsWithNumOrGreater);
-
     if (allTeamsWithNumOrGreater.length === 0)
         return res.status(HttpResCodes.NotFound).send(`
             404! Couldn't find a single team with a players number that is greater than or equal to given one.
