@@ -3,18 +3,18 @@ import express from "express";
 import compression from "compression";
 import dotenv from "dotenv";
 import env from "env-var";
-import { MongoClient } from "mongodb";
+import { Db, MongoClient } from "mongodb";
 
 const MONGO_DB_URL = "mongodb://localhost:27017/";
 const DB_NAME = "football_teams";
 const MIN_NAME_LEN = 2;
-const MAX_NAME_LEN = 30;
 const MIN_TEAM_BUDGET = 1000000;
 const MIN_NATIONALITY_LEN = 3;
 const MAX_NATIONALITY_LEN = 30;
 const LOWEST_PLAYER_NUMBER = 1;
 const GREATEST_PLAYER_NUMBER = 99;
 const MIN_PLAYER_BUDGET = 100000;
+const MIN_PLAYERS_PER_TEAM = 0;
 const MAX_PLAYERS_PER_TEAM = 5;
 const DbCollections = Object.freeze({
     Teams: "teams",
@@ -26,9 +26,9 @@ const EnvironmentVariableNames = Object.freeze({
 const ValidUrlAddresses = Object.freeze({
     CreateTeam: "/create/team",
     CreatePlayer: "/create/player",
-    AddPlayer: "/add", // PUT
+    AddPlayer: "/add",
     GetTeamPlayers: "/get/players", // GET
-    GetPlayers: "/get/player", // GET
+    GetPlayer: "/get/player", // GET
     GetTopBrazilPlayers: "/get/teams/top/brazli", // GET
     UpdatePlayerTeam: "/update/player/team", // PUT
     DeletePlayer: "/delete/player", // DELETE
@@ -240,6 +240,149 @@ const addPlayerToTeam = async (res, teamName, playerName, client) => {
     }
 };
 
+const validatePlayersSearchParams = async (req, res, nameSchema) => {
+    const queryParams = req.query;
+
+    const team = queryParams.team;
+
+    if (team !== undefined) {
+        try {
+            await nameSchema.validateAsync(team);
+        } catch (err) {
+            return res.status(HttpResCodes.BadRequest).send(`
+                ERROR: Team name is invalid. Reason: ${err.details.map((detail) => detail.message)}
+            `);
+        }
+
+        return true;
+    }
+
+    const playersNumSchema = Joi.number().integer().min(MIN_PLAYERS_PER_TEAM).max(MAX_PLAYERS_PER_TEAM);
+
+    const playersNum = queryParams.playersNum;
+
+    if (playersNum === undefined) return res.status(HttpResCodes.BadRequest).send("No players number was given");
+
+    try {
+        await playersNumSchema.validateAsync(playersNum);
+    } catch (err) {
+        return res
+            .status(HttpResCodes.BadRequest)
+            .send("Players number must be an integer between 0 to 5 included. Try again");
+    }
+
+    return true;
+};
+
+const findTeamWithExactNameAndNum = async (res, team, playersNum, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const teamsColl = db.collection(DbCollections.Teams);
+
+        const teamWithExactNum = await teamsColl.findOne({ name: team, count: { $gte: playersNum } });
+
+        return teamWithExactNum !== null;
+    } catch (err) {
+        return res.status(HttpResCodes.InternalServerError).send("500! Error while retrieving data from database");
+    }
+};
+
+const getTeamPlayers = async (team, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const playersColl = db.collection(DbCollections.Players);
+
+        return await playersColl.find({ playerTeam: team }).toArray();
+    } catch (err) {
+        return [];
+    }
+};
+
+const getTeamsWithGreaterOrEqualNum = async (num, client) => {
+    try {
+        const db = await connectToDb(client);
+
+        const teamsColl = db.collection(DbCollections.Teams);
+
+        return await teamsColl
+            .aggregate([
+                { $match: { count: { $gte: num } } },
+                {
+                    $lookup: {
+                        from: DbCollections.Players,
+                        localField: "name",
+                        foreignField: "playerTeam",
+                        as: "playersInTeam",
+                    },
+                },
+            ])
+            .toArray();
+    } catch (err) {
+        return [];
+    }
+};
+
+const getPlayers = async (req, res, client) => {
+    const queryParams = req.query;
+
+    const team = queryParams.team;
+
+    const playersNumStr = queryParams.playersNum;
+
+    if (team !== undefined) {
+        if (playersNumStr === undefined) {
+            const teamPlayers = await getTeamPlayers(team, client);
+
+            if (teamPlayers.length === 0)
+                return res.status(HttpResCodes.NotFound).send(`
+                No user was found in team ${team}.
+            `);
+
+            return res.status(HttpResCodes.Accepted).send(JSON.stringify(teamPlayers));
+        }
+
+        const playersNum = Number(playersNumStr);
+
+        if (isNaN(playersNum))
+            return res.status(HttpResCodes.BadRequest).send("Given number is not a number. Insert a valid one");
+
+        const foundTeam = await findTeamWithExactNameAndNum(res, team, playersNum, client);
+
+        if (foundTeam === false)
+            return res.status(HttpResCodes.NotFound).send(`
+                No team called ${team} was found.
+            `);
+        else if (foundTeam === true) {
+            const teamPlayers = await getTeamPlayers(team, client);
+
+            if (teamPlayers.length === 0)
+                return res.status(HttpResCodes.NotFound).send(`
+                No user was found in team ${team}.
+            `);
+
+            return res.status(HttpResCodes.Accepted).send(JSON.stringify(teamPlayers));
+        } else return;
+    }
+
+    const playersNum = Number(playersNumStr);
+
+    if (playersNum < MIN_PLAYERS_PER_TEAM || playersNum > MAX_PLAYERS_PER_TEAM)
+        return res.status(HttpResCodes.BadRequest).send("Players number is not a valid number for team players");
+
+    const allTeamsWithNumOrGreater = await getTeamsWithGreaterOrEqualNum(playersNum, client);
+
+    console.log(allTeamsWithNumOrGreater);
+
+    if (allTeamsWithNumOrGreater.length === 0)
+        return res.status(HttpResCodes.NotFound).send(`
+            404! Couldn't find a single team with a players number that is greater than or equal to given one.
+        `);
+
+    return res.status(HttpResCodes.Accepted).send(JSON.stringify(allTeamsWithNumOrGreater));
+};
+
 const handleApp = async (app, client) => {
     app.use(compression());
     app.use(express.json());
@@ -269,7 +412,7 @@ const handleApp = async (app, client) => {
         nationality: nationalitySubschema,
         number: playerNumberSubschema,
         cost: playerCostSubschema,
-        team: nameSubschema,
+        playerTeam: nameSubschema,
     });
 
     app.use(ValidUrlAddresses.CreateTeam, async (req, res, next) => {
@@ -335,6 +478,16 @@ const handleApp = async (app, client) => {
         await addPlayerToTeam(res, teamName, playerName, client);
     });
 
+    app.use(ValidUrlAddresses.GetTeamPlayers, async (req, res, next) => {
+        const validatedQueryParams = await validatePlayersSearchParams(req, res, nameSubschema);
+
+        if (validatedQueryParams === true) next();
+    });
+
+    app.get(ValidUrlAddresses.GetTeamPlayers, async (req, res) => {
+        await getPlayers(req, res, client);
+    });
+
     app.all(ValidUrlAddresses.General, (req, res) => {
         return res.status(HttpResCodes.NotFound).send("404! Page not found");
     });
@@ -378,5 +531,7 @@ export {
     validateTeamAndPlayerNames,
     findFirstAndLastNames,
     addPlayerToTeam,
+    validatePlayersSearchParams,
+    getPlayers,
     handleApp,
 };
